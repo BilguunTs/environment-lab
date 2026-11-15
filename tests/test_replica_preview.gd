@@ -101,4 +101,91 @@ func test_paint_refreshes_touched_tiles_only(site) -> void:
 	await frames(4)
 	check_eq(site.grass.dirty_count(), 0, "queue drained")
 	check_eq(site.grass.tile_count(), before, "no tiles lost")
+	# The painted sample's tile now has density 0 there (an i / j swap would read another tile).
+	var s := _sample(site, p)
+	var tile: GrassField = site.grass.get_node_or_null("Grass_%d_%d" % [s.x / ReplicaGrass.TILE_M, s.y / ReplicaGrass.TILE_M])
+	check(tile != null, "the painted sample's tile is made")
+	if tile:
+		check_eq(tile.mask.get_pixel(s.x % ReplicaGrass.TILE_M, s.y % ReplicaGrass.TILE_M).r8, 0, "erased sample has density 0")
 	site.set_grass_paint_data(Image.create(site.grass_paint.n, site.grass_paint.n, false, Image.FORMAT_RGBA8))  # no paint left on disk or in memory
+	_drain(site)
+
+
+func test_site_stroke_returns_undo_pair(site) -> void:
+	if not needs_build():
+		return
+	var b := GrassBrush.new()
+	b.mode = GrassField.PaintMode.ERASE
+	b.strength = 1.0
+	b.begin(site)
+	b.dab(site.spawn_point())
+	var pair := b.end()
+	check_eq(pair.size(), 2, "before/after")
+	if pair.size() != 2:
+		return
+	check(pair[0].get_data() != pair[1].get_data(), "stroke changed the paint")
+	site.set_grass_paint_data(pair[0])
+	check_eq(site.grass_paint.image.get_data(), pair[0].get_data(), "undo restores the image")
+	_drain(site)
+
+
+func test_site_undo_pair_restores_tiles(site) -> void:
+	if not needs_build():
+		return
+	# Paint, move the grass target 300 m away until the spawn tiles are dropped, undo, come back:
+	# the remade tiles' mask equals combined_tile of the restored (unpainted) image.
+	var p: Vector3 = site.spawn_point()
+	var b := GrassBrush.new()
+	b.mode = GrassField.PaintMode.ERASE
+	b.strength = 1.0
+	b.begin(site)
+	b.dab(p)
+	var pair := b.end()
+	check_eq(pair.size(), 2, "before/after")
+	if pair.size() != 2:
+		return
+	var s := _sample(site, p)
+	var key := Vector2i(s.x / ReplicaGrass.TILE_M, s.y / ReplicaGrass.TILE_M)
+	var tile_name := "Grass_%d_%d" % [key.x, key.y]
+	var away := Node3D.new()
+	site.add_child(away)
+	away.global_position = p + Vector3(300, 0, 0)
+	site.grass.target = away
+	site.grass.fill_now()
+	await frames(1)  # dropped tiles are queue_free'd
+	check(site.grass.get_node_or_null(tile_name) == null, "spawn tile dropped while away")
+	site.set_grass_paint_data(pair[0])
+	away.global_position = p
+	site.grass.fill_now()
+	var tile: GrassField = site.grass.get_node_or_null(tile_name)
+	check(tile != null, "spawn tile remade")
+	if tile:
+		var n: int = site.grass_paint.n
+		var expected: PackedByteArray = site.grass_paint.combined_tile(key.y * ReplicaGrass.TILE_M,
+				key.x * ReplicaGrass.TILE_M, ReplicaGrass.TILE_M, site.grass._density, ReplicaGrass.HEIGHT)
+		check_eq(tile.mask.get_data(), expected, "remade tile = combined_tile of the restored image")
+		var generated := true
+		for y in ReplicaGrass.TILE_M:
+			for x in ReplicaGrass.TILE_M:
+				var i := key.y * ReplicaGrass.TILE_M + y
+				var j := key.x * ReplicaGrass.TILE_M + x
+				if i < n and j < n and expected[(y * ReplicaGrass.TILE_M + x) * 2] != site.grass._density[i * n + j]:
+					generated = false
+		check(generated, "and that is the generated density")
+	site.grass.target = site.player
+	away.queue_free()
+	_drain(site)
+
+
+## The core sample (j, i) nearest world `p`.
+func _sample(site, p: Vector3) -> Vector2i:
+	var o: float = site.grass_paint.origin
+	return Vector2i(roundi(p.x - o), roundi(p.z - o))
+
+
+## Rebuilds every dirty grass tile now, so no queued rebuild spills into the next test.
+func _drain(site) -> void:
+	if site.grass == null:
+		return
+	while site.grass.dirty_count() > 0:
+		site.grass._rebuild_dirty()

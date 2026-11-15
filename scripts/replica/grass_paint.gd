@@ -126,14 +126,21 @@ func combined_tile(i0: int, j0: int, size: int, generated: PackedByteArray, defa
 	return out
 
 
-## Replaces the whole layer (undo). Refused when the layer is invalid or `source` is not n x n.
-func set_data(source: Image) -> void:
-	if not valid or source == null or source.get_width() != n or source.get_height() != n:
-		return
+## Replaces the whole layer (undo). Refused (reported, false) when the layer is invalid or
+## `source` is not n x n, so a dropped undo step is visible.
+func set_data(source: Image) -> bool:
+	if not valid:
+		push_error("grass_paint.png at %s is invalid: the paint was not replaced (undo / redo dropped)" % path)
+		return false
+	if source == null or source.get_width() != n or source.get_height() != n:
+		var size := "null" if source == null else "%dx%d" % [source.get_width(), source.get_height()]
+		push_error("grass paint image is %s, the core is %dx%d: the paint was not replaced (undo / redo dropped)" % [size, n, n])
+		return false
 	var copy := source.duplicate() as Image
 	if copy.get_format() != Image.FORMAT_RGBA8:
 		copy.convert(Image.FORMAT_RGBA8)
 	image = copy
+	return true
 
 
 ## Writes the layer to `path` (creating edits/). False when invalid or the write failed.

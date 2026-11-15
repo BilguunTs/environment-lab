@@ -133,3 +133,15 @@ func test_set_data_replaces(_pg) -> void:
 	p.paint(Vector3.ZERO, 2.0, GrassField.PaintMode.DENSITY, 1.0, 1.0, 0.0)
 	p.set_data(Image.create(32, 32, false, Image.FORMAT_RGBA8))
 	check_eq(p.image.get_data().count(0), 32 * 32 * 4, "undo to blank")
+
+
+func test_set_data_refusal_is_reported(_pg) -> void:
+	var p := _paint()
+	p.paint(Vector3.ZERO, 2.0, GrassField.PaintMode.DENSITY, 1.0, 1.0, 0.0)
+	var painted := p.image.get_data()
+	expect_error("the core is 32x32")
+	check(not p.set_data(Image.create(16, 16, false, Image.FORMAT_RGBA8)), "wrong size refused")
+	check_eq(p.image.get_data(), painted, "image unchanged")
+	p.valid = false
+	expect_error("is invalid")
+	check(not p.set_data(Image.create(32, 32, false, Image.FORMAT_RGBA8)), "invalid layer refused")

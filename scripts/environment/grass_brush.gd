@@ -1,7 +1,9 @@
 class_name GrassBrush
 extends RefCounted
-## One brush stroke on a GrassField's mask: begin() snapshots the mask, dab() paints a disc and
-## rebuilds only the chunks it touched, end() hands back the [before, after] pair for undo.
+## One brush stroke on a GrassField's mask or on a ReplicaSite's painted grass layer
+## (GrassPaint): begin() snapshots the mask / paint image, dab() paints a disc and rebuilds only
+## the chunks (or queues only the replica tiles) it touched, end() hands back the
+## [before, after] pair for undo.
 ##
 ## Holds the testable logic of the grass painter (addons/grass_painter), which is glue only.
 
@@ -14,30 +16,46 @@ var strength := 0.3
 var target := 1.0
 ## Fraction of the radius over which the dab fades out at its rim.
 var falloff := 0.5
+## On a ReplicaSite: move the mode's weight back toward 0 (the generated density / the default
+## height) instead of painting toward the target. Ignored on a GrassField.
+var restore := false
 
 const RAY_LENGTH := 2000.0
 
 var _field: GrassField
+var _site: ReplicaSite
 var _before: Image
 var _last_dab := Vector3.INF
 
 
-## Starts a stroke on `field`, remembering its mask for undo.
-func begin(field: GrassField) -> void:
-	_field = field
-	field.ensure_mask()
-	_before = field.mask.duplicate()
+## Starts a stroke on `on`, a GrassField (remembers its mask for undo) or a ReplicaSite
+## (remembers its grass_paint image). Anything else, or a site without a paint layer, opens no
+## stroke. (Not named `target`: that is the brush's paint target.)
+func begin(on: Object) -> void:
+	_field = null
+	_site = null
+	_before = null
 	_last_dab = Vector3.INF
+	if on is GrassField:
+		_field = on
+		_field.ensure_mask()
+		_before = _field.mask.duplicate()
+	elif on is ReplicaSite and (on as ReplicaSite).grass_paint != null:
+		_site = on
+		_before = _site.grass_paint.image.duplicate()
 
 
 ## Paints one dab at `world_pos`. Skipped if it is within radius * 0.25 of the stroke's last
 ## dab, so a slow drag doesn't pile dabs on one spot.
 func dab(world_pos: Vector3) -> void:
-	if _field == null or not is_instance_valid(_field):
+	if not _target_ok():
 		return
 	if _last_dab != Vector3.INF and world_pos.distance_to(_last_dab) < radius * 0.25:
 		return
 	_last_dab = world_pos
+	if _site != null:
+		_site.paint_grass(world_pos, radius, mode, target, strength, falloff, restore)
+		return
 	var rect := _field.paint(world_pos, radius, mode, target, strength, falloff)
 	if rect.has_area():  # an empty rect would mean "rebuild everything"
 		_field.rebuild(rect)
@@ -45,29 +63,44 @@ func dab(world_pos: Vector3) -> void:
 
 ## True between begin() and end().
 func is_painting() -> bool:
-	return _field != null
+	return _field != null or _site != null
 
 
-## Ends the stroke and returns [before, after] copies of the mask; empty if no stroke was open.
+## Ends the stroke and returns [before, after] copies of the mask (GrassField) or of the paint
+## image (ReplicaSite); empty if no stroke was open or its target is gone.
 func end() -> Array[Image]:
 	var pair: Array[Image] = []
-	if _field != null and is_instance_valid(_field) and _before != null:
-		pair = [_before, _field.mask.duplicate()]
+	if _target_ok() and _before != null:
+		var now: Image = _site.grass_paint.image if _site != null else _field.mask
+		pair = [_before, now.duplicate()]
 	_field = null
+	_site = null
 	_before = null
 	_last_dab = Vector3.INF
 	return pair
 
 
+func _target_ok() -> bool:
+	if _site != null:
+		return is_instance_valid(_site) and _site.grass_paint != null
+	return _field != null and is_instance_valid(_field)
+
+
 ## Where a ray from `from` along `dir` hits `field.ground_layer`, or null.
 static func ray_to_ground(field: GrassField, from: Vector3, dir: Vector3) -> Variant:
-	if not field.is_inside_tree() or dir.is_zero_approx():
+	return ray_to_layer(field, field.ground_layer, from, dir)
+
+
+## Where a ray from `from` along `dir` hits physics layer `layer` (1-32) in `node`'s world, or
+## null (also when `node` is not in the tree).
+static func ray_to_layer(node: Node3D, layer: int, from: Vector3, dir: Vector3) -> Variant:
+	if not node.is_inside_tree() or dir.is_zero_approx():
 		return null
-	var space := field.get_world_3d().direct_space_state
+	var space := node.get_world_3d().direct_space_state
 	if space == null:
 		return null
 	var query := PhysicsRayQueryParameters3D.create(from, from + dir.normalized() * RAY_LENGTH,
-			1 << (field.ground_layer - 1))
+			1 << (layer - 1))
 	var hit := space.intersect_ray(query)
 	return hit.position if hit else null
 
