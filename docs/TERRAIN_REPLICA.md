@@ -240,7 +240,8 @@ toolbar appears in the 3D viewport menu:
 - **Restore** (sites only): the brush moves the mode's weight back toward 0. In Density or Erase
   mode the grass returns to the generated density, and in Height mode it returns to the default
   height. Pixels whose two weights are both 0 count as unpainted.
-- Each dab rebuilds only the grass tiles it touched, four per frame, nearest the camera first.
+- Each dab rebuilds only the grass tiles it touched, a few each frame within a time budget,
+  nearest the camera first. Undo and redo rebuild only the tiles under the stroke.
   One stroke is one undo step (**Ctrl+Z** / **Ctrl+Y**).
 
 The paint goes to `data/sites/<site>/edits/grass_paint.png`, which is written at the end of every

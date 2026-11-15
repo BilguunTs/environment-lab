@@ -213,16 +213,18 @@ func paint_grass(world_pos: Vector3, radius: float, mode: GrassField.PaintMode, 
 	return rect
 
 
-## Replaces the whole grass layer (undo) and queues every made tile for a rebuild. False (and
-## reported) when there is no layer or GrassPaint.set_data refused the image.
+## Replaces the whole grass layer (undo / redo) and queues the made tiles under the changed
+## samples (GrassPaint.diff_rect) for a rebuild. False (and reported) when there is no layer or
+## GrassPaint.set_data refused the image.
 func set_grass_paint_data(image: Image) -> bool:
 	if grass_paint == null:
 		push_error("ReplicaSite: no grass paint layer (not built): the paint was not replaced")
 		return false
+	var changed := grass_paint.diff_rect(image) if grass_paint.valid else Rect2i()
 	if not grass_paint.set_data(image):
 		return false
 	if grass:
-		grass.refresh(Rect2i(0, 0, grass_paint.n, grass_paint.n))
+		grass.refresh(changed)
 	return true
 
 

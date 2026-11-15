@@ -5,7 +5,8 @@ extends Node3D
 ## streamed as TILE_M tiles around `target`, each tile's mask cut from the site's
 ## grass_density.png (one pixel per core sample: R = that density, 0-255 -> 0-1) with the site's
 ## painted layer over it (GrassPaint.combined_tile). Painting marks the made tiles it touched
-## dirty (refresh()); they rebuild REBUILDS_PER_FRAME a frame, nearest the target first.
+## dirty (refresh()); they rebuild nearest the target first, a few each frame within
+## REBUILD_BUDGET_USEC.
 ##
 ## A GrassField builds every blade of its extent at once and finds its ground by raycasts, which
 ## is fine for a playground meadow but not for 2 x 2 km; so tiles exist only within the blades'
@@ -29,9 +30,12 @@ const BLADE_HEIGHT_M := Vector2(0.1, 0.3)
 const BASE_COLOR := Color(0.24, 0.22, 0.13)
 const TIP_COLOR := Color(0.58, 0.53, 0.36)
 
-## Dirty tiles (paint changed under them) rebuilt per frame, nearest the target first: a big
-## brush marks many at once, and rebuilding them all in one frame would hitch the editor.
-const REBUILDS_PER_FRAME := 4
+## Time per frame (µs) for rebuilding dirty tiles (paint changed under them), nearest the
+## target first; at least one tile a frame however long it takes. A big brush marks many at
+## once, and a dense tile takes about 10-16 ms to rebuild (Task 4 measurements), so a fixed
+## count (4 a frame: 51-64 ms) hitched the editor; with 8 ms the worst editor frame after a
+## radius-20 stroke was 31 ms (idle 13-15 ms).
+const REBUILD_BUDGET_USEC := 8000
 
 ## Node the tiles follow (the player; in the editor, the editor camera).
 @export var target: Node3D
@@ -73,7 +77,7 @@ func tile_count() -> int:
 
 
 ## Marks the made tiles overlapping `sample_rect` (x = j, y = i) dirty; they rebuild over the
-## next frames (REBUILDS_PER_FRAME). Tiles not made yet pick the change up when they are made.
+## next frames (REBUILD_BUDGET_USEC). Tiles not made yet pick the change up when they are made.
 func refresh(sample_rect: Rect2i) -> void:
 	if not sample_rect.has_area():
 		return
@@ -102,15 +106,19 @@ func _process(_delta: float) -> void:
 	_rebuild_dirty()
 
 
-## Rebuilds up to REBUILDS_PER_FRAME dirty tiles, nearest the target first (any order without one).
+## Rebuilds dirty tiles, nearest the target first (any order without one), until
+## REBUILD_BUDGET_USEC is spent; always at least one.
 func _rebuild_dirty() -> void:
 	if _dirty.is_empty():
 		return
+	var t0 := Time.get_ticks_usec()
 	var keys: Array = _dirty.keys()
 	if is_instance_valid(target):
 		var p := Vector2(target.global_position.x, target.global_position.z)
 		keys.sort_custom(func(a: Vector2i, b: Vector2i) -> bool: return _distance(a, p) < _distance(b, p))
-	for k in mini(REBUILDS_PER_FRAME, keys.size()):
+	for k in keys.size():
+		if k > 0 and Time.get_ticks_usec() - t0 >= REBUILD_BUDGET_USEC:
+			break
 		var key: Vector2i = keys[k]
 		_dirty.erase(key)
 		var tile: Tile = _tiles.get(key)

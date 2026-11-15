@@ -108,6 +108,7 @@ func _forward_3d_gui_input(camera: Camera3D, event: InputEvent) -> int:
 		return AFTER_GUI_INPUT_PASS
 
 	if _site != null and not _site_paintable():
+		_end_stroke()  # e.g. the preview was switched off mid-stroke
 		_hide_cursor()
 		return AFTER_GUI_INPUT_PASS  # the toolbar says why (_update_warning)
 

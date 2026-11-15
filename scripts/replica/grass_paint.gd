@@ -12,6 +12,8 @@ extends RefCounted
 ## data/ has a .gdignore: the file is read and written on the filesystem (globalized paths).
 
 const FILE := "edits/grass_paint.png"
+## Column granularity of diff_rect (samples): the replica's grass tile size.
+const DIFF_BLOCK := 8
 
 ## RGBA8, n x n.
 var image: Image
@@ -124,6 +126,53 @@ func combined_tile(i0: int, j0: int, size: int, generated: PackedByteArray, defa
 			out[k] = density
 			out[k + 1] = height
 	return out
+
+
+## Bounding rect (x = j, y = i) of the samples where `other` differs from the layer: exact rows,
+## columns widened to DIFF_BLOCK-sample blocks (ReplicaGrass.TILE_M, so the tiles it touches
+## are exactly the changed ones). Empty when equal; the whole core when `other` is not n x n.
+## Compares byte slices, so a small change to a 2000 x 2000 layer costs a few ms.
+func diff_rect(other: Image) -> Rect2i:
+	if other == null or other.get_width() != n or other.get_height() != n:
+		return Rect2i(0, 0, n, n)
+	var b := other
+	if b.get_format() != Image.FORMAT_RGBA8:
+		b = other.duplicate() as Image
+		b.convert(Image.FORMAT_RGBA8)
+	var da := image.get_data()
+	var db := b.get_data()
+	if da == db:
+		return Rect2i()
+	var row := n * 4
+	var blocks := ceili(float(n) / DIFF_BLOCK)
+	var lo_i := -1
+	var hi_i := -1
+	var lo_b := blocks
+	var hi_b := -1
+	for i in n:
+		var r0 := i * row
+		if da.slice(r0, r0 + row) == db.slice(r0, r0 + row):
+			continue
+		if lo_i < 0:
+			lo_i = i
+		hi_i = i
+		# Only blocks outside the columns already found can widen the rect.
+		for k in lo_b:
+			var c0 := r0 + k * DIFF_BLOCK * 4
+			var c1 := mini(c0 + DIFF_BLOCK * 4, r0 + row)
+			if da.slice(c0, c1) != db.slice(c0, c1):
+				lo_b = k
+				break
+		for k in range(blocks - 1, maxi(hi_b, lo_b - 1), -1):
+			var c0 := r0 + k * DIFF_BLOCK * 4
+			var c1 := mini(c0 + DIFF_BLOCK * 4, r0 + row)
+			if da.slice(c0, c1) != db.slice(c0, c1):
+				hi_b = k
+				break
+		hi_b = maxi(hi_b, lo_b)
+	var x0 := lo_b * DIFF_BLOCK
+	var x1 := mini(n, (hi_b + 1) * DIFF_BLOCK)
+	return Rect2i(x0, lo_i, x1 - x0, hi_i - lo_i + 1)
 
 
 ## Replaces the whole layer (undo). Refused (reported, false) when the layer is invalid or

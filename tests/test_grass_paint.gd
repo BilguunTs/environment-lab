@@ -145,3 +145,16 @@ func test_set_data_refusal_is_reported(_pg) -> void:
 	p.valid = false
 	expect_error("is invalid")
 	check(not p.set_data(Image.create(32, 32, false, Image.FORMAT_RGBA8)), "invalid layer refused")
+
+
+func test_diff_rect_bounds_the_change(_pg) -> void:
+	var p := _paint()
+	var other := p.image.duplicate() as Image
+	check(not p.diff_rect(other).has_area(), "identical: empty")
+	other.set_pixel(10, 20, Color8(0, 255, 0, 0))
+	other.set_pixel(13, 21, Color8(9, 255, 0, 0))
+	var r := p.diff_rect(other)
+	check(r.encloses(Rect2i(10, 20, 4, 2)), "covers every changed sample (got %s)" % r)
+	check(r.position.y == 20 and r.size.y == 2, "exact rows (got %s)" % r)
+	check(r.position.x >= 8 and r.end.x <= 16, "columns within the changed 8-sample block (got %s)" % r)
+	check_eq(p.diff_rect(Image.create(4, 4, false, Image.FORMAT_RGBA8)), Rect2i(0, 0, 32, 32), "wrong size: whole core")

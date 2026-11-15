@@ -98,8 +98,11 @@ func test_paint_refreshes_touched_tiles_only(site) -> void:
 	var r: Rect2i = site.paint_grass(p, 3.0, GrassField.PaintMode.ERASE, 0.0, 1.0, 0.0)
 	check(r.has_area(), "painted")
 	check(site.grass.dirty_count() > 0 and site.grass.dirty_count() <= 4, "only the touched tiles are dirty")
-	await frames(4)
-	check_eq(site.grass.dirty_count(), 0, "queue drained")
+	for k in 4:  # the time budget rebuilds at least one tile a frame
+		if site.grass.dirty_count() == 0:
+			break
+		await frames(1)
+	check_eq(site.grass.dirty_count(), 0, "queue drained within 4 frames")
 	check_eq(site.grass.tile_count(), before, "no tiles lost")
 	# The painted sample's tile now has density 0 there (an i / j swap would read another tile).
 	var s := _sample(site, p)
@@ -122,6 +125,7 @@ func test_site_stroke_returns_undo_pair(site) -> void:
 	var pair := b.end()
 	check_eq(pair.size(), 2, "before/after")
 	if pair.size() != 2:
+		_drain(site)
 		return
 	check(pair[0].get_data() != pair[1].get_data(), "stroke changed the paint")
 	site.set_grass_paint_data(pair[0])
@@ -143,10 +147,17 @@ func test_site_undo_pair_restores_tiles(site) -> void:
 	var pair := b.end()
 	check_eq(pair.size(), 2, "before/after")
 	if pair.size() != 2:
+		_drain(site)
 		return
 	var s := _sample(site, p)
 	var key := Vector2i(s.x / ReplicaGrass.TILE_M, s.y / ReplicaGrass.TILE_M)
 	var tile_name := "Grass_%d_%d" % [key.x, key.y]
+	# Not vacuous: there is generated grass at the sample, and the painted tile shows it erased.
+	check(site.grass._density[s.y * site.grass_paint.n + s.x] > 0, "generated density at the painted sample")
+	_drain(site)
+	var painted_tile: GrassField = site.grass.get_node_or_null(tile_name)
+	check(painted_tile != null and painted_tile.mask.get_pixel(s.x % ReplicaGrass.TILE_M, s.y % ReplicaGrass.TILE_M).r8 == 0,
+			"painted tile erased at the sample")
 	var away := Node3D.new()
 	site.add_child(away)
 	away.global_position = p + Vector3(300, 0, 0)
@@ -174,6 +185,26 @@ func test_site_undo_pair_restores_tiles(site) -> void:
 		check(generated, "and that is the generated density")
 	site.grass.target = site.player
 	away.queue_free()
+	_drain(site)
+
+
+func test_undo_of_small_stroke_dirties_only_its_tiles(site) -> void:
+	if not needs_build():
+		return
+	var b := GrassBrush.new()
+	b.mode = GrassField.PaintMode.ERASE
+	b.strength = 1.0
+	b.radius = 3.0
+	b.begin(site)
+	b.dab(site.spawn_point())
+	var pair := b.end()
+	_drain(site)
+	check(site.grass.tile_count() > 20, "many tiles made (so 'all of them' would be visible)")
+	check(site.set_grass_paint_data(pair[0]), "undo applied")
+	var dirty: int = site.grass.dirty_count()
+	check(dirty > 0 and dirty <= 4, "undo dirties only the stroke's tiles (got %d)" % dirty)
+	check(site.set_grass_paint_data(pair[0]), "same image again")
+	check_eq(site.grass.dirty_count(), dirty, "an unchanged image dirties nothing more")
 	_drain(site)
 
 
