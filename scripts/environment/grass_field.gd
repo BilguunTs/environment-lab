@@ -163,7 +163,7 @@ func sample(world_xz: Vector2) -> Vector2:
 
 
 ## Paints a disc. Each texel centre within `radius` moves toward `target` by
-## w = strength * (1 - smoothstep(radius * (1 - falloff), radius, d)). DENSITY paints R,
+## w = GrassBrush.dab_weight(d, radius, strength, falloff). DENSITY paints R,
 ## HEIGHT paints G, ERASE moves R to 0 (target is ignored). Returns the rect of texels that
 ## changed, clipped to the mask; empty if nothing changed. Call rebuild(rect) afterwards.
 func paint(world_pos: Vector3, radius: float, mode: PaintMode, target: float, strength: float,
@@ -180,16 +180,13 @@ func paint(world_pos: Vector3, radius: float, mode: PaintMode, target: float, st
 		return Rect2i()
 	var channel := 1 if mode == PaintMode.HEIGHT else 0
 	var goal := 0.0 if mode == PaintMode.ERASE else clampf(target, 0.0, 1.0)
-	var inner := radius * (1.0 - clampf(falloff, 0.0, 1.0))
 	var data := mask.get_data()
 	var changed_lo := size
 	var changed_hi := Vector2i(-1, -1)
 	for y in range(lo.y, hi.y):
 		for x in range(lo.x, hi.x):
 			var d := centre.distance_to((Vector2(x, y) + Vector2(0.5, 0.5)) * texel_size)
-			if d > radius:
-				continue
-			var w := strength * (1.0 - smoothstep(inner, radius, d)) if inner < radius else strength
+			var w := GrassBrush.dab_weight(d, radius, strength, falloff)
 			if w <= 0.0:
 				continue
 			var i := (y * size.x + x) * 2 + channel

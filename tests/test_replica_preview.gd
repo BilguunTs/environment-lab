@@ -48,7 +48,7 @@ func test_generated_nodes_are_unowned(site) -> void:
 	if not needs_build():
 		return
 	for child in site.get_children():
-		if child.has_meta("replica_built") or child == site.terrain or child == site.grass:
+		if child.has_meta("replica_built"):
 			check(child.owner == null, "%s unowned" % child.name)
 
 
@@ -88,3 +88,17 @@ func test_build_without_site_keeps_props(site) -> void:
 	check(site.terrain == null, "nothing built without a build/")
 	check(site.has_node("Props"), "Props untouched")
 	site.site_dir = keep
+
+
+func test_paint_refreshes_touched_tiles_only(site) -> void:
+	if not needs_build():
+		return
+	var before: int = site.grass.tile_count()
+	var p: Vector3 = site.spawn_point()
+	var r: Rect2i = site.paint_grass(p, 3.0, GrassField.PaintMode.ERASE, 0.0, 1.0, 0.0)
+	check(r.has_area(), "painted")
+	check(site.grass.dirty_count() > 0 and site.grass.dirty_count() <= 4, "only the touched tiles are dirty")
+	await frames(4)
+	check_eq(site.grass.dirty_count(), 0, "queue drained")
+	check_eq(site.grass.tile_count(), before, "no tiles lost")
+	site.set_grass_paint_data(Image.create(site.grass_paint.n, site.grass_paint.n, false, Image.FORMAT_RGBA8))  # no paint left on disk or in memory

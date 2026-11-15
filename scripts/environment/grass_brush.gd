@@ -88,3 +88,13 @@ static func mask_needs_fork(mask: Image, scene_path: String, other_masks: Array)
 	if path.contains("::"):
 		return path.get_slice("::", 0) != scene_path
 	return not path.get_file().begins_with(scene_path.get_file().get_basename() + "_grass")
+
+
+## How far a dab moves a texel `d` metres from its centre toward the target:
+## strength * (1 - smoothstep(radius * (1 - falloff), radius, d)); `strength` everywhere inside
+## when falloff is 0, 0 beyond the radius. Shared by GrassField.paint and GrassPaint.paint.
+static func dab_weight(d: float, radius: float, strength: float, falloff: float) -> float:
+	if d > radius:
+		return 0.0
+	var inner := radius * (1.0 - clampf(falloff, 0.0, 1.0))
+	return strength * (1.0 - smoothstep(inner, radius, d)) if inner < radius else strength

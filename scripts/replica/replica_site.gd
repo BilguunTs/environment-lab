@@ -20,15 +20,17 @@ extends Node3D
 ##   pieces (gap blocks among collided pieces), scree, stones and scrub have none.
 ## - Gers (manifest structures): ger.glb scaled across to the measured diameter at the measured
 ##   x/z; its height stays the model's own (the 2.4 m crown of the plan's ger reference).
-## - Grass: ReplicaGrass streams GrassField tiles from grass_density.png around the player.
+## - Grass: ReplicaGrass streams GrassField tiles from grass_density.png around the player (in
+##   the editor, with editor_grass, around the editor camera), with the painted layer
+##   edits/grass_paint.png (GrassPaint) over it; paint_grass() repaints and queues the touched tiles.
 ## - Sun: manifest sun azimuth / elevation.
 ## - Validation (`-- --capture-topdown | --walk-perf | --capture-views [--quit]`): ReplicaCapture.
 ##
 ## Editor preview (@tool): opening the scene in the editor builds it at `editor_preview`
 ## (PreviewLevel) so the site can be dressed under its saved `Props` node. Every generated node is
 ## unowned (never saved) and carries the `replica_built` meta; nothing game-only runs in the
-## editor (no spawn reset, no capture, no player-following grass). Only the sun is aimed, to the
-## value the game sets anyway. "Rebuild preview" (inspector) reloads build/.
+## editor (no spawn reset, no capture, no player); the grass follows the editor camera. Only the
+## sun is aimed, to the value the game sets anyway. "Rebuild preview" (inspector) reloads build/.
 ##
 ## Build files live under data/, which has a .gdignore, so they are read from the filesystem
 ## (FileAccess / Image.load_from_file on the globalized path), never through ResourceLoader.
@@ -83,10 +85,12 @@ enum PreviewLevel { OFF, GROUND, GROUND_ROCKS, FULL }
 ## Grass in the editor preview (any level but OFF).
 @export var editor_grass := true
 ## Reloads build/ (after a Python rebuild) at editor_preview.
-@export_tool_button("Rebuild preview") var rebuild_preview_button = rebuild_preview
+@export_tool_button("Rebuild preview") var rebuild_preview_button: Callable = rebuild_preview
 
 var terrain: ReplicaTerrain
 var grass: ReplicaGrass
+## The painted grass (edits/grass_paint.png), loaded by build() whether or not grass is built.
+var grass_paint: GrassPaint
 var manifest: Dictionary
 ## Seconds the last build() took, and per stage.
 var build_seconds := 0.0
@@ -117,6 +121,7 @@ var _spawn := Vector3.ZERO
 
 
 func _ready() -> void:
+	set_process(Engine.is_editor_hint())  # _process only follows the editor camera
 	if Engine.is_editor_hint():
 		build(editor_preview)
 		return
@@ -145,6 +150,7 @@ func build(level := PreviewLevel.FULL) -> void:
 	var t := Time.get_ticks_msec()
 	terrain = ReplicaTerrain.new()
 	terrain.name = "Terrain"
+	terrain.set_meta("replica_built", true)
 	add_child(terrain)
 	var ring: Dictionary = manifest.ring
 	terrain.setup(_core, _n, _step, data.ring, int(ring.n), float(ring.step_m), data.classes, _base)
@@ -162,15 +168,19 @@ func build(level := PreviewLevel.FULL) -> void:
 		_stage("gers", t)
 	_spawn = _spawn_from_manifest()
 	var editor := Engine.is_editor_hint()
-	if level == PreviewLevel.FULL and not editor or editor and editor_grass:
+	var gd: Dictionary = manifest.grass_density
+	var grass_image: Image = data.grass
+	grass_paint = GrassPaint.load_for(site_dir, grass_image.get_width(), float(gd.origin_x))
+	var want_grass := editor_grass if editor else level == PreviewLevel.FULL
+	if want_grass:
 		t = Time.get_ticks_msec()
 		grass = ReplicaGrass.new()
 		grass.name = "Grass"
-		# In the editor nothing follows the player (Task 3 points the grass at the editor camera).
-		grass.target = null if editor else player
+		grass.set_meta("replica_built", true)
+		# In the editor the tiles follow the editor camera (see _process), in the game the player.
+		grass.target = _editor_camera() if editor else player
 		add_child(grass)
-		var gd: Dictionary = manifest.grass_density
-		grass.setup(terrain, data.grass, float(gd.origin_x))
+		grass.setup(terrain, grass_image, float(gd.origin_x), grass_paint)
 		_stage("grass", t)
 	_built = true
 	_level = level
@@ -189,6 +199,50 @@ func rebuild_preview() -> void:
 ## The level the last build() made (OFF after a failed or cleared build).
 func built_level() -> PreviewLevel:
 	return _level
+
+
+## Paints the grass layer (GrassPaint.paint) and queues the touched grass tiles for a rebuild.
+## Returns the samples changed; empty when nothing changed or the paint file is refused.
+func paint_grass(world_pos: Vector3, radius: float, mode: GrassField.PaintMode, target: float,
+		strength: float, falloff: float, restore := false) -> Rect2i:
+	if grass_paint == null:
+		return Rect2i()
+	var rect := grass_paint.paint(world_pos, radius, mode, target, strength, falloff, restore)
+	if grass and rect.has_area():
+		grass.refresh(rect)
+	return rect
+
+
+## Replaces the whole grass layer (undo) and queues every made tile for a rebuild.
+func set_grass_paint_data(image: Image) -> void:
+	if grass_paint == null:
+		return
+	grass_paint.set_data(image)
+	if grass:
+		grass.refresh(Rect2i(0, 0, grass_paint.n, grass_paint.n))
+
+
+## Writes edits/grass_paint.png; false when there is no valid layer or the write failed.
+func save_grass_paint() -> bool:
+	return grass_paint != null and grass_paint.save()
+
+
+## In the editor the grass follows the editor camera (it can change: a new viewport layout).
+func _process(_delta: float) -> void:
+	if not Engine.is_editor_hint() or grass == null:
+		return
+	var camera := _editor_camera()
+	if grass.target != camera:
+		grass.target = camera
+
+
+## The first 3D editor viewport's camera, or null (outside the editor). Looked up by name so the
+## game, where the editor classes do not exist, still parses this script.
+func _editor_camera() -> Camera3D:
+	if not Engine.is_editor_hint() or not Engine.has_singleton("EditorInterface"):
+		return null
+	var viewport: SubViewport = Engine.get_singleton("EditorInterface").get_editor_viewport_3d(0)
+	return viewport.get_camera_3d() if viewport else null
 
 
 ## Back to the spawn point (15 m south of the first ger), at rest, grass around it. Game only.
@@ -327,6 +381,7 @@ func _clear() -> void:
 			child.free()
 	terrain = null
 	grass = null
+	grass_paint = null
 	_built = false
 	_level = PreviewLevel.OFF
 	_rock_nodes.clear()
