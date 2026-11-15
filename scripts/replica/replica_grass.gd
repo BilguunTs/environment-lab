@@ -1,3 +1,4 @@
+@tool
 class_name ReplicaGrass
 extends Node3D
 ## Grass for a terrain replica: the project's GrassField (grass shader, wind, blade rules),

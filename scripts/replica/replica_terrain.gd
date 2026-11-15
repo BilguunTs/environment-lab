@@ -1,3 +1,4 @@
+@tool
 class_name ReplicaTerrain
 extends Node3D
 ## Ground of a terrain replica: the 1 m core heightmap and the 30 m DEM ring around it.
