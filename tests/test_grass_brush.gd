@@ -73,3 +73,9 @@ func test_shared_mask_needs_fork(_pg) -> void:
 	var pg_mask: Image = load("res://assets/grass/playground_grass.res")
 	check(not GrassBrush.mask_needs_fork(pg_mask, "res://scenes/playground.tscn", []), "playground Grass keeps playground_grass.res")
 	check(not GrassBrush.mask_needs_fork(null, scene, []), "no mask, nothing to fork")
+
+
+func test_ray_to_layer_matches_ray_to_ground(pg) -> void:
+	var from := f.global_position + Vector3(0, 10, 0)
+	check_eq(GrassBrush.ray_to_layer(f, f.ground_layer, from, Vector3.DOWN),
+			GrassBrush.ray_to_ground(f, from, Vector3.DOWN), "same hit")

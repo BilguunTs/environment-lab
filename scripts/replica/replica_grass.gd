@@ -1,8 +1,12 @@
+@tool
 class_name ReplicaGrass
 extends Node3D
 ## Grass for a terrain replica: the project's GrassField (grass shader, wind, blade rules),
 ## streamed as TILE_M tiles around `target`, each tile's mask cut from the site's
-## grass_density.png (one pixel per core sample: R = that density, 0-255 -> 0-1).
+## grass_density.png (one pixel per core sample: R = that density, 0-255 -> 0-1) with the site's
+## painted layer over it (GrassPaint.combined_tile). Painting marks the made tiles it touched
+## dirty (refresh()); they rebuild nearest the target first, a few each frame within
+## REBUILD_BUDGET_USEC.
 ##
 ## A GrassField builds every blade of its extent at once and finds its ground by raycasts, which
 ## is fine for a playground meadow but not for 2 x 2 km; so tiles exist only within the blades'
@@ -26,19 +30,30 @@ const BLADE_HEIGHT_M := Vector2(0.1, 0.3)
 const BASE_COLOR := Color(0.24, 0.22, 0.13)
 const TIP_COLOR := Color(0.58, 0.53, 0.36)
 
-## Node the tiles follow (the player).
+## Time per frame (µs) for rebuilding dirty tiles (paint changed under them), nearest the
+## target first; at least one tile a frame however long it takes. A big brush marks many at
+## once, and a dense tile takes about 10-16 ms to rebuild (Task 4 measurements), so a fixed
+## count (4 a frame: 51-64 ms) hitched the editor; with 8 ms the worst editor frame after a
+## radius-20 stroke was 31 ms (idle 13-15 ms).
+const REBUILD_BUDGET_USEC := 8000
+
+## Node the tiles follow (the player; in the editor, the editor camera).
 @export var target: Node3D
 
 var _terrain: ReplicaTerrain
 var _density := PackedByteArray()
+var _paint: GrassPaint
 var _n := 0
 var _origin := 0.0
 var _tiles := {}  # Vector2i -> Tile
+var _dirty := {}  # Vector2i -> true: made tiles whose mask is out of date
 var _keep_radius := 0.0
+var _blades_per_m2 := 0.0  # GrassField's default: a tile's blades at full density
 
 
 ## `density`: n x n grey image (row 0 north), sample (i, j) at (origin + j, origin + i).
-func setup(terrain: ReplicaTerrain, density: Image, origin: float) -> void:
+## `paint`: the site's painted grass, combined with it when a tile is made (GrassPaint).
+func setup(terrain: ReplicaTerrain, density: Image, origin: float, paint: GrassPaint = null) -> void:
 	_terrain = terrain
 	var image := density.duplicate() as Image
 	if image.get_format() != Image.FORMAT_L8:
@@ -46,16 +61,38 @@ func setup(terrain: ReplicaTerrain, density: Image, origin: float) -> void:
 	_density = image.get_data()
 	_n = image.get_width()
 	_origin = origin
+	_paint = paint
 	for tile: Node in _tiles.values():
 		tile.queue_free()
 	_tiles.clear()
+	_dirty.clear()
 	var probe := GrassField.new()
 	_keep_radius = probe.fade_end + GrassField.CHUNK_SIZE
+	_blades_per_m2 = probe.blades_per_m2
 	probe.free()
 
 
 func tile_count() -> int:
 	return _tiles.size()
+
+
+## Marks the made tiles overlapping `sample_rect` (x = j, y = i) dirty; they rebuild over the
+## next frames (REBUILD_BUDGET_USEC). Tiles not made yet pick the change up when they are made.
+func refresh(sample_rect: Rect2i) -> void:
+	if not sample_rect.has_area():
+		return
+	var k0 := Vector2i(floori(float(sample_rect.position.x) / TILE_M), floori(float(sample_rect.position.y) / TILE_M))
+	var k1 := Vector2i(floori(float(sample_rect.end.x - 1) / TILE_M), floori(float(sample_rect.end.y - 1) / TILE_M))
+	for ky in range(k0.y, k1.y + 1):
+		for kx in range(k0.x, k1.x + 1):
+			var key := Vector2i(kx, ky)
+			if _tiles.has(key):
+				_dirty[key] = true
+
+
+## Made tiles waiting for a rebuild.
+func dirty_count() -> int:
+	return _dirty.size()
 
 
 ## Makes every tile the target needs right now (blocking; used at spawn).
@@ -66,17 +103,43 @@ func fill_now() -> void:
 
 func _process(_delta: float) -> void:
 	_step()
+	_rebuild_dirty()
+
+
+## Rebuilds dirty tiles, nearest the target first (any order without one), until
+## REBUILD_BUDGET_USEC is spent; always at least one.
+func _rebuild_dirty() -> void:
+	if _dirty.is_empty():
+		return
+	var t0 := Time.get_ticks_usec()
+	var keys: Array = _dirty.keys()
+	if is_instance_valid(target):
+		var p := Vector2(target.global_position.x, target.global_position.z)
+		keys.sort_custom(func(a: Vector2i, b: Vector2i) -> bool: return _distance(a, p) < _distance(b, p))
+	for k in keys.size():
+		if k > 0 and Time.get_ticks_usec() - t0 >= REBUILD_BUDGET_USEC:
+			break
+		var key: Vector2i = keys[k]
+		_dirty.erase(key)
+		var tile: Tile = _tiles.get(key)
+		if tile == null:
+			continue
+		var mask := _mask(key)
+		tile.mask = Image.create_from_data(TILE_M, TILE_M, false, Image.FORMAT_RG8, mask)
+		tile.blades_per_m2 = _blades_per_m2 if _any(mask) else 0.0
+		tile.rebuild()
 
 
 ## Drops tiles out of range and makes the nearest missing one. False when none is missing.
 func _step() -> bool:
-	if target == null or _n == 0:
+	if not is_instance_valid(target) or _n == 0:
 		return false
 	var p := Vector2(target.global_position.x, target.global_position.z)
 	for key: Vector2i in _tiles.keys():
 		if _distance(key, p) > _keep_radius + TILE_M:
 			_tiles[key].queue_free()
 			_tiles.erase(key)
+			_dirty.erase(key)
 	var tiles_per_side := ceili(float(_n) / TILE_M)
 	var reach := ceili(_keep_radius / TILE_M) + 1
 	var centre := Vector2i(floori((p.x - _origin + 0.5) / TILE_M), floori((p.y - _origin + 0.5) / TILE_M))
@@ -104,19 +167,33 @@ func _distance(key: Vector2i, p: Vector2) -> float:
 	return q.distance_to(p)
 
 
-func _make(key: Vector2i) -> void:
+## The tile's RG8 mask: the generated density (and HEIGHT), with the paint over it when set.
+func _mask(key: Vector2i) -> PackedByteArray:
+	if _paint:
+		return _paint.combined_tile(key.y * TILE_M, key.x * TILE_M, TILE_M, _density, HEIGHT)
 	var mask := PackedByteArray()
 	mask.resize(TILE_M * TILE_M * 2)
 	var g := clampi(roundi(HEIGHT * 255.0), 0, 255)
-	var any := false
 	for y in TILE_M:
 		var i := key.y * TILE_M + y
 		for x in TILE_M:
 			var j := key.x * TILE_M + x
-			var d := _density[i * _n + j] if i < _n and j < _n else 0
-			mask[(y * TILE_M + x) * 2] = d
+			mask[(y * TILE_M + x) * 2] = _density[i * _n + j] if i < _n and j < _n else 0
 			mask[(y * TILE_M + x) * 2 + 1] = g
-			any = any or d > 0
+	return mask
+
+
+## Whether a mask has any density.
+static func _any(mask: PackedByteArray) -> bool:
+	for k in range(0, mask.size(), 2):
+		if mask[k] > 0:
+			return true
+	return false
+
+
+func _make(key: Vector2i) -> void:
+	var mask := _mask(key)
+	var any := _any(mask)
 	var tile := Tile.new()
 	tile.name = "Grass_%d_%d" % [key.x, key.y]
 	tile.terrain = _terrain

@@ -1,3 +1,4 @@
+@tool
 class_name ReplicaSite
 extends Node3D
 ## A walkable 1:1 replica of a site, built from the offline pipeline's output in
@@ -19,9 +20,17 @@ extends Node3D
 ##   pieces (gap blocks among collided pieces), scree, stones and scrub have none.
 ## - Gers (manifest structures): ger.glb scaled across to the measured diameter at the measured
 ##   x/z; its height stays the model's own (the 2.4 m crown of the plan's ger reference).
-## - Grass: ReplicaGrass streams GrassField tiles from grass_density.png around the player.
+## - Grass: ReplicaGrass streams GrassField tiles from grass_density.png around the player (in
+##   the editor, with editor_grass, around the editor camera), with the painted layer
+##   edits/grass_paint.png (GrassPaint) over it; paint_grass() repaints and queues the touched tiles.
 ## - Sun: manifest sun azimuth / elevation.
 ## - Validation (`-- --capture-topdown | --walk-perf | --capture-views [--quit]`): ReplicaCapture.
+##
+## Editor preview (@tool): opening the scene in the editor builds it at `editor_preview`
+## (PreviewLevel) so the site can be dressed under its saved `Props` node. Every generated node is
+## unowned (never saved) and carries the `replica_built` meta; nothing game-only runs in the
+## editor (no spawn reset, no capture, no player); the grass follows the editor camera. Only the
+## sun is aimed, to the value the game sets anyway. "Rebuild preview" (inspector) reloads build/.
 ##
 ## Build files live under data/, which has a .gdignore, so they are read from the filesystem
 ## (FileAccess / Image.load_from_file on the globalized path), never through ResourceLoader.
@@ -58,23 +67,39 @@ const SCRUB_COLOR := Color(0.34, 0.35, 0.22)
 ## The player starts this far south (+Z) of the first ger.
 const SPAWN_SOUTH_M := 15.0
 
-## Site folder (res:// path) holding site.json and build/.
-@export var site_dir := "res://data/sites/sumber"
+## What build() makes. OFF: nothing (clears). GROUND: terrain and its collision. GROUND_ROCKS:
+## + boulders, fill pieces and scatter (drawn), gers; boulder and ger collision but no fill-piece
+## hulls (the ~170k shapes are the slow part of a build). FULL: everything, as the game.
+enum PreviewLevel { OFF, GROUND, GROUND_ROCKS, FULL }
+
+## Site folder (res:// path) holding site.json and build/. Empty in replica_base.tscn, so the base
+## builds nothing (and holds no second paint layer of a site's file); each site scene sets it.
+@export var site_dir := ""
 ## Optional player (CharacterBody3D) placed at the spawn point; grass follows it.
 @export var player: CharacterBody3D
 ## Optional camera snapped behind the player at spawn (FollowCamera).
 @export var follow_camera: Camera3D
 ## Optional sun, aimed from the manifest's sun azimuth / elevation.
 @export var sun: DirectionalLight3D
+## What the editor builds when the scene opens (and on "Rebuild preview"). The game always builds FULL.
+@export var editor_preview := PreviewLevel.GROUND_ROCKS
+## Grass in the editor preview (any level but OFF). Read by build(): press Rebuild preview after
+## changing it. Without it the grass painter refuses to paint (the paint would be invisible).
+@export var editor_grass := true
+## Reloads build/ (after a Python rebuild) at editor_preview.
+@export_tool_button("Rebuild preview") var rebuild_preview_button: Callable = rebuild_preview
 
 var terrain: ReplicaTerrain
 var grass: ReplicaGrass
+## The painted grass (edits/grass_paint.png), loaded by build() whether or not grass is built.
+var grass_paint: GrassPaint
 var manifest: Dictionary
 ## Seconds the last build() took, and per stage.
 var build_seconds := 0.0
 var build_stages := {}
 
 var _built := false
+var _level := PreviewLevel.OFF
 var _core := PackedFloat32Array()
 var _n := 0
 var _step := 1.0
@@ -98,6 +123,10 @@ var _spawn := Vector3.ZERO
 
 
 func _ready() -> void:
+	set_process(Engine.is_editor_hint())  # _process only follows the editor camera
+	if Engine.is_editor_hint():
+		build(editor_preview)
+		return
 	if not _built:
 		build()
 	var args := OS.get_cmdline_user_args()
@@ -108,10 +137,17 @@ func _ready() -> void:
 		capture.run.call_deferred(self, args)
 
 
-## Loads build/ and builds everything (again). Errors name the missing file and the command.
-func build() -> void:
+## Loads build/ and builds `level` (again; see PreviewLevel). Errors name the missing file and
+## the command. Only nodes this makes (unowned, `replica_built`) are replaced; Props and every
+## other saved child are left alone.
+func build(level := PreviewLevel.FULL) -> void:
 	var t0 := Time.get_ticks_msec()
 	_clear()
+	if level == PreviewLevel.OFF:
+		return
+	if site_dir.strip_edges() == "":
+		push_error("ReplicaSite %s: site_dir is empty, so nothing is built. replica_base.tscn is only the base of the site scenes: open scenes/replica/<site>.tscn, or set Site Dir (e.g. res://data/sites/sumber)." % name)
+		return
 	var data := _load()
 	if data.is_empty():
 		return
@@ -119,34 +155,127 @@ func build() -> void:
 	var t := Time.get_ticks_msec()
 	terrain = ReplicaTerrain.new()
 	terrain.name = "Terrain"
+	terrain.set_meta("replica_built", true)
 	add_child(terrain)
 	var ring: Dictionary = manifest.ring
 	terrain.setup(_core, _n, _step, data.ring, int(ring.n), float(ring.step_m), data.classes, _base)
 	_stage("terrain", t)
-	t = Time.get_ticks_msec()
 	_aim_sun()
-	_build_rocks()
-	_stage("rocks", t)
-	t = Time.get_ticks_msec()
-	_build_scatter(data.scatter)
-	_stage("scatter", t)
-	t = Time.get_ticks_msec()
-	_build_gers()
-	grass = ReplicaGrass.new()
-	grass.name = "Grass"
-	grass.target = player
-	add_child(grass)
+	if level >= PreviewLevel.GROUND_ROCKS:
+		t = Time.get_ticks_msec()
+		_build_rocks()
+		_stage("rocks", t)
+		t = Time.get_ticks_msec()
+		_build_scatter(data.scatter, level >= PreviewLevel.FULL)
+		_stage("scatter", t)
+		t = Time.get_ticks_msec()
+		_build_gers()
+		_stage("gers", t)
+	_spawn = _spawn_from_manifest()
+	var editor := Engine.is_editor_hint()
 	var gd: Dictionary = manifest.grass_density
-	grass.setup(terrain, data.grass, float(gd.origin_x))
+	var grass_image: Image = data.grass
+	grass_paint = GrassPaint.load_for(site_dir, grass_image.get_width(), float(gd.origin_x))
+	var want_grass := editor_grass if editor else level == PreviewLevel.FULL
+	if want_grass:
+		t = Time.get_ticks_msec()
+		grass = ReplicaGrass.new()
+		grass.name = "Grass"
+		grass.set_meta("replica_built", true)
+		# In the editor the tiles follow the editor camera (see _process), in the game the player.
+		grass.target = _editor_camera() if editor else player
+		add_child(grass)
+		grass.setup(terrain, grass_image, float(gd.origin_x), grass_paint)
+		_stage("grass", t)
 	_built = true
-	reset_scene()
-	_stage("gers+grass", t)
+	_level = level
+	if not editor:
+		reset_scene()
 	build_seconds = (Time.get_ticks_msec() - t0) / 1000.0
-	print("ReplicaSite %s: built in %.2f s %s" % [manifest.get("name", ""), build_seconds, build_stages])
+	print("ReplicaSite %s: built in %.2f s at %s %s" % [manifest.get("name", ""), build_seconds,
+			PreviewLevel.keys()[level], build_stages])
 
 
-## Back to the spawn point (15 m south of the first ger), at rest, grass around it.
+## Rebuilds at editor_preview (in the editor; the game rebuilds FULL).
+func rebuild_preview() -> void:
+	build(editor_preview if Engine.is_editor_hint() else PreviewLevel.FULL)
+
+
+## The level the last build() made (OFF after a failed or cleared build).
+func built_level() -> PreviewLevel:
+	return _level
+
+
+## Paints the grass layer (GrassPaint.paint) and queues the touched grass tiles for a rebuild.
+## Returns the samples changed; empty when nothing changed or the paint file is refused.
+func paint_grass(world_pos: Vector3, radius: float, mode: GrassField.PaintMode, target: float,
+		strength: float, falloff: float, restore := false) -> Rect2i:
+	if grass_paint == null:
+		return Rect2i()
+	var rect := grass_paint.paint(world_pos, radius, mode, target, strength, falloff, restore)
+	if grass and rect.has_area():
+		grass.refresh(rect)
+	return rect
+
+
+## Replaces the whole grass layer (undo / redo) and queues the made tiles under the changed
+## samples (GrassPaint.diff_rect) for a rebuild. False (and reported) when there is no layer or
+## GrassPaint.set_data refused the image.
+func set_grass_paint_data(image: Image) -> bool:
+	if grass_paint == null:
+		push_error("ReplicaSite: no grass paint layer (not built): the paint was not replaced")
+		return false
+	var changed := grass_paint.diff_rect(image) if grass_paint.valid else Rect2i()
+	if not grass_paint.set_data(image):
+		return false
+	if grass:
+		grass.refresh(changed)
+	return true
+
+
+## Writes `region` over the grass layer's samples in `rect` (GrassPaint.set_region: undo / redo of
+## one stroke) and queues the made tiles under it when that changed anything. False (and
+## reported) when there is no layer or GrassPaint refused it. The caller saves (save_grass_paint).
+func set_grass_paint_region(rect: Rect2i, region: Image) -> bool:
+	if grass_paint == null:
+		push_error("ReplicaSite: no grass paint layer (not built): the paint was not replaced")
+		return false
+	var same := grass_paint.valid and region != null and Rect2i(0, 0, grass_paint.n, grass_paint.n).encloses(rect) 			and rect.has_area() and grass_paint.image.get_region(rect).get_data() == region.get_data()
+	if not grass_paint.set_region(rect, region):
+		return false
+	if grass and not same:
+		grass.refresh(rect)
+	return true
+
+
+## Writes edits/grass_paint.png; false when there is no valid layer, the file changed on disk
+## since this site loaded it (reported; Rebuild preview reloads it), or the write failed.
+func save_grass_paint() -> bool:
+	return grass_paint != null and grass_paint.save()
+
+
+## In the editor the grass follows the editor camera (it can change: a new viewport layout).
+func _process(_delta: float) -> void:
+	if not Engine.is_editor_hint() or grass == null:
+		return
+	var camera := _editor_camera()
+	if grass.target != camera:
+		grass.target = camera
+
+
+## The first 3D editor viewport's camera, or null (outside the editor). Looked up by name so the
+## game, where the editor classes do not exist, still parses this script.
+func _editor_camera() -> Camera3D:
+	if not Engine.is_editor_hint() or not Engine.has_singleton("EditorInterface"):
+		return null
+	var viewport: SubViewport = Engine.get_singleton("EditorInterface").get_editor_viewport_3d(0)
+	return viewport.get_camera_3d() if viewport else null
+
+
+## Back to the spawn point (15 m south of the first ger), at rest, grass around it. Game only.
 func reset_scene() -> void:
+	if Engine.is_editor_hint():
+		return
 	if player:
 		player.global_position = _spawn
 		player.velocity = Vector3.ZERO
@@ -245,6 +374,15 @@ func rock_shape_count() -> int:
 	return n
 
 
+## Fill-piece collision shapes (scatter rows with a hull; 0 below FULL).
+func fill_shape_count() -> int:
+	var n := 0
+	for owner_id in _row_owner:
+		if owner_id >= 0:
+			n += 1
+	return n
+
+
 ## Absolute filesystem path of the site's build/ folder.
 func build_dir() -> String:
 	return _build_dir()
@@ -256,18 +394,23 @@ func _stage(stage: String, since: int) -> void:
 	build_stages[stage] = snappedf((Time.get_ticks_msec() - since) / 1000.0, 0.01)
 
 
+## Frees what build() made, at once: queue_free would keep the old rocks' shader instance
+## parameters allocated until the frame ends, and two builds in one frame (a level change, a test)
+## would overflow the global instance-parameter buffer.
 func _clear() -> void:
 	for node in [terrain, grass]:
 		if is_instance_valid(node):
 			remove_child(node)
-			node.queue_free()
+			node.free()
 	for child in get_children():
 		if child.has_meta("replica_built"):
 			remove_child(child)
-			child.queue_free()
+			child.free()
 	terrain = null
 	grass = null
+	grass_paint = null
 	_built = false
+	_level = PreviewLevel.OFF
 	_rock_nodes.clear()
 	_mass_boxes.clear()
 	_scatter_nodes.clear()
@@ -577,7 +720,8 @@ func _build_rocks() -> void:
 
 # --- scatter -------------------------------------------------------------------------------------
 
-func _build_scatter(doc: Dictionary) -> void:
+## `fill_hulls`: whether SOLID_TYPES pieces over COLLIDE_MIN_M get their collision hulls.
+func _build_scatter(doc: Dictionary, fill_hulls: bool) -> void:
 	_types = PackedStringArray(doc.types)
 	_rows = doc.rows
 	var fields: Array = doc.fields
@@ -624,7 +768,7 @@ func _build_scatter(doc: Dictionary) -> void:
 		var o: Vector3 = xf.origin - _cell_centre(cell)
 		buffer.append_array([b.x.x, b.y.x, b.z.x, o.x, b.x.y, b.y.y, b.z.y, o.y, b.x.z, b.y.z, b.z.z, o.z])
 		if type in SOLID_TYPES:
-			if maxf(float(r[5]), maxf(float(r[6]), float(r[7]))) > COLLIDE_MIN_M:
+			if fill_hulls and maxf(float(r[5]), maxf(float(r[6]), float(r[7]))) > COLLIDE_MIN_M:
 				_row_owner[k] = _add_hull(shape, xf, cell)
 			_grow_mass(masses, x, z, placed * AABB(Vector3(-0.5, 0.0, -0.5), Vector3.ONE))
 	var root := Node3D.new()
@@ -723,8 +867,14 @@ func _build_gers() -> void:
 		body.add_child(cs)
 		root.add_child(body)
 		_gers.append(root)
-	if _gers.is_empty():
-		_spawn = Vector3(0.0, ground_y(0.0, 0.0), 0.0)
-	else:
-		var g := _gers[0].global_position
-		_spawn = Vector3(g.x, ground_y(g.x, g.z + SPAWN_SOUTH_M) + 0.02, g.z + SPAWN_SOUTH_M)
+
+
+## SPAWN_SOUTH_M south of the first ger in the manifest (whether or not gers are built), on the
+## ground; the origin when there is none.
+func _spawn_from_manifest() -> Vector3:
+	for s: Dictionary in manifest.structures:
+		if s.type == "ger":
+			var x: float = s.x
+			var z: float = s.z
+			return Vector3(x, ground_y(x, z + SPAWN_SOUTH_M) + 0.02, z + SPAWN_SOUTH_M)
+	return Vector3(0.0, ground_y(0.0, 0.0), 0.0)

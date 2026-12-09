@@ -38,6 +38,7 @@ z = −1000 + i, with row 0 at north. The ring is a 20 × 20 km square of DEM on
 | `scatter.json` | Rule-fill instances, columnar | no (> 5 MB, deterministic) |
 | `ortho.png`, `*_debug.png` | Imagery and overlays on it | **never** (licence) |
 | `topdown.png`, `check.json` | Validation outputs | no (rebuilt) |
+| `edits/grass_paint.png` | Painted grass layer over `grass_density.png` (not in the manifest; see [Dressing the site in the editor](#dressing-the-site-in-the-editor)) | yes |
 
 The class ids are 0 unknown, 1 rock, 2 sand, 3 grass, 4 scrub, 5 channel, 6 track and
 7 structure.
@@ -103,8 +104,10 @@ The Godot ground is flat-coloured per class (`ReplicaTerrain.PALETTE`). Rocks an
    outputs for inspection.
 3. Optional: fix rocks with the correction tool, fix classes in `edits/classes_override.png`,
    then build again.
-4. Make a scene. Copy `scenes/replica/sumber.tscn` and set the root's `site_dir`, or inherit it
-   the way `scenes/replica/smoke.tscn` does. No code changes are needed.
+4. Make a scene. Copy `scenes/replica/sumber.tscn` and set the root's `site_dir`, or inherit
+   `scenes/replica/replica_base.tscn` the way `scenes/replica/smoke.tscn` does. No code changes
+   are needed. The base scene's `site_dir` is empty: on its own it builds nothing and the Output
+   panel says so, so it never holds a second copy of a site's grass paint.
 5. Validate with the top-down capture and `check` (below).
 
 ## Commands
@@ -201,6 +204,73 @@ ortho:
 Class fixes go in `edits/classes_override.png`. It is the size of `classes_full.png`, palette or
 8-bit grey, with value = class id and 0 = keep. Any non-zero pixel wins over the classifier
 and over the class changes that follow the rock edits.
+
+## Dressing the site in the editor
+
+Open the site's scene (`scenes/replica/<site>.tscn`) in the editor. `ReplicaSite` is a `@tool`
+script: it builds the site from `build/` so it can be dressed in place. Nothing it builds is saved
+with the scene.
+
+**Preview levels.** The site's **Editor Preview** setting chooses what the editor builds:
+
+| Level | Builds |
+|---|---|
+| `OFF` | Nothing |
+| `GROUND` | The terrain and its collision |
+| `GROUND_ROCKS` (default) | + boulders, fill pieces, scatter and gers, without the ~170k fill collision shapes |
+| `FULL` | Everything, as the game builds it |
+
+**Editor Grass** shows the grass around the editor camera (at any level but `OFF`). The level and
+Editor Grass are read when the preview is built: after changing either, or after a Python
+`build`, press **Rebuild preview** in the inspector. The game always builds `FULL` with grass,
+whatever the settings.
+
+**Props.** Put hand-placed scenes and meshes under the site's `Props` node. They are ordinary
+scene nodes: saved, and in the game exactly as placed. To set one on the ground, use
+**Transform > Snap Object to Floor** (Page Down) in the 3D viewport. It lands on the terrain
+collision (and on boulders and gers). A rebuild never moves or deletes anything under `Props`.
+
+**Painting grass.** Select the site node itself (not its `Grass` child). The grass painter's
+toolbar appears in the 3D viewport menu:
+
+- **LMB** paints. **Shift+LMB** erases, even with Restore ticked. **[** and **]** shrink and grow
+  the brush. **Alt**, **Ctrl** or **Cmd** clicks go to the editor. With the site selected, a
+  plain click on the ground paints and doesn't select. To select a prop, pick it in the Scene
+  dock or Alt+click it.
+- **Mode**: Density paints toward **Target** density, Height paints toward Target blade height
+  (0–1 of 0.1–0.3 m), Erase paints density 0. **Radius**, **Strength** and **Falloff** shape the
+  dab.
+- **Restore** (sites only): the brush moves the mode's weight back toward 0. In Density or Erase
+  mode the grass returns to the generated density, and in Height mode it returns to the default
+  height. Pixels whose two weights are both 0 count as unpainted.
+- Each dab rebuilds only the grass tiles it touched, a few each frame within a time budget,
+  nearest the camera first. Undo and redo rebuild only the tiles under the stroke.
+  One stroke is one undo step (**Ctrl+Z** / **Ctrl+Y**). The undo history keeps only the
+  stroke's rectangle of the paint (before and after), not the whole layer.
+
+The paint goes to `data/sites/<site>/edits/grass_paint.png`, which is written at the end of every
+stroke and again on every undo and redo. **Commit it**: it is hand work, like
+`edits/rocks_edits.json`. It is RGBA8, one pixel per core sample, the same size and frame as
+`build/grass_density.png`:
+
+- R is the painted density and G its weight.
+- B is the painted height and A its weight.
+
+A blank pixel means no paint. The paint is kept apart from the generated density, so a Python
+rebuild keeps it, and unpainted areas follow the new `grass_density.png`.
+
+**Size check.** If the file isn't the core's size (a different grid), or it can't be read, it is
+never resized or shifted. The Output panel reports it, the game and the editor ignore it, and the
+toolbar shows a warning and refuses to paint until you fix or delete the file. The toolbar also
+says when the site can't be painted because Editor Preview is `OFF`, the site isn't built, or
+Editor Grass is off (the paint wouldn't show).
+
+**One copy of the file.** Every stroke, undo and redo writes the whole file. So that one open
+scene never silently overwrites another's strokes (two scenes of one site open in tabs), or a
+version of the file from a git checkout, the site remembers the file's modified time and size
+when it loads or saves it. If the file changed on disk since, painting, undo, redo and saving are
+refused, the Output panel says why, and the toolbar asks you to press **Rebuild preview**, which
+reloads the file. Undo steps from before the reload still apply to their rectangles.
 
 ## Validation results
 
