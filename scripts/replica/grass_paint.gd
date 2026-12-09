@@ -9,6 +9,11 @@ extends RefCounted
 ##
 ## A file whose size is not the core's is never applied, resized or shifted: load_for() reports
 ## it and the layer is invalid (no paint applied, painting and saving refused) until it is fixed.
+##
+## Every write is the whole file, so a layer only writes over the version it loaded or last saved
+## itself: when the file changed on disk since then (another open scene's layer of the same file
+## saved a stroke, or a git checkout), save(), set_data() and set_region() refuse and say to
+## Rebuild preview, which reloads it. The check is the file's modified time and size.
 ## data/ has a .gdignore: the file is read and written on the filesystem (globalized paths).
 
 const FILE := "edits/grass_paint.png"
@@ -20,10 +25,14 @@ var image: Image
 ## Core samples per side, and the world x / z of sample 0.
 var n := 0
 var origin := 0.0
-## False when the file on disk does not fit the core.
+## False when the file on disk is unreadable or does not fit the core (no paint applied,
+## painting, replacing and saving refused).
 var valid := false
 ## Absolute path of the file.
 var path := ""
+
+# The file's modified time and size when this layer loaded or saved it; [0, -1] = no file.
+var _disk_stamp := [0, -1]
 
 
 ## The paint layer of `site_dir` (res:// or absolute) for an n x n core at `origin`. A missing
@@ -35,6 +44,7 @@ static func load_for(site_dir: String, n: int, origin: float) -> GrassPaint:
 	p.path = ProjectSettings.globalize_path(site_dir).path_join(FILE)
 	p.image = Image.create(n, n, false, Image.FORMAT_RGBA8)
 	p.valid = true
+	p._disk_stamp = p._stamp()
 	if not FileAccess.file_exists(p.path):
 		return p
 	var loaded := Image.load_from_file(p.path)
@@ -175,11 +185,13 @@ func diff_rect(other: Image) -> Rect2i:
 	return Rect2i(x0, lo_i, x1 - x0, hi_i - lo_i + 1)
 
 
-## Replaces the whole layer (undo). Refused (reported, false) when the layer is invalid or
-## `source` is not n x n, so a dropped undo step is visible.
+## Replaces the whole layer. Refused (reported, false) when the layer is invalid, the file
+## changed on disk (changed_on_disk) or `source` is not n x n, so a dropped step is visible.
 func set_data(source: Image) -> bool:
 	if not valid:
 		push_error("grass_paint.png at %s is invalid: the paint was not replaced (undo / redo dropped)" % path)
+		return false
+	if _refuse_changed("the paint was not replaced (undo / redo dropped)"):
 		return false
 	if source == null or source.get_width() != n or source.get_height() != n:
 		var size := "null" if source == null else "%dx%d" % [source.get_width(), source.get_height()]
@@ -192,9 +204,61 @@ func set_data(source: Image) -> bool:
 	return true
 
 
-## Writes the layer to `path` (creating edits/). False when invalid or the write failed.
+## Writes `region` over the samples of `rect` (x = j, y = i): undo / redo of one stroke, which
+## keeps only its rect. Refused (reported, false) when the layer is invalid, the file changed on
+## disk, `region` is not the rect's size or the rect is not inside the core.
+func set_region(rect: Rect2i, region: Image) -> bool:
+	const DROPPED := "the paint was not replaced (undo / redo dropped)"
+	if not valid:
+		push_error("grass_paint.png at %s is invalid: %s" % [path, DROPPED])
+		return false
+	if _refuse_changed(DROPPED):
+		return false
+	if region == null or region.get_size() != rect.size:
+		var size := "null" if region == null else "%dx%d" % [region.get_width(), region.get_height()]
+		push_error("grass paint region is %s, the rect is %dx%d: %s" % [size, rect.size.x, rect.size.y, DROPPED])
+		return false
+	if not rect.has_area() or not Rect2i(0, 0, n, n).encloses(rect):
+		push_error("grass paint rect %s is outside the %dx%d core: %s" % [rect, n, n, DROPPED])
+		return false
+	var src := region
+	if src.get_format() != Image.FORMAT_RGBA8:
+		src = region.duplicate() as Image
+		src.convert(Image.FORMAT_RGBA8)
+	image.blit_rect(src, Rect2i(Vector2i.ZERO, rect.size), rect.position)
+	return true
+
+
+## Writes the layer to `path` (creating edits/). False when invalid, the file changed on disk
+## since this layer loaded or saved it (reported: Rebuild preview reloads it), or the write failed.
 func save() -> bool:
 	if not valid or path == "":
 		return false
+	if _refuse_changed("not saved"):
+		return false
 	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
-	return image.save_png(path) == OK
+	if image.save_png(path) != OK:
+		return false
+	_disk_stamp = _stamp()
+	return true
+
+
+## True when the file on disk is not the one this layer loaded or last saved (written by
+## another layer of the same file, e.g. a second open scene, or changed by a git checkout).
+func changed_on_disk() -> bool:
+	return path != "" and _stamp() != _disk_stamp
+
+
+func _refuse_changed(what: String) -> bool:
+	if not changed_on_disk():
+		return false
+	push_error("grass_paint.png at %s changed on disk since this scene loaded it (another open scene painted it, or it was checked out): %s, so the file's newer paint is not overwritten. Press Rebuild preview on the site to reload it." % [path, what])
+	return true
+
+
+# [modified time, size] of the file, [0, -1] when there is none.
+func _stamp() -> Array:
+	if path == "" or not FileAccess.file_exists(path):
+		return [0, -1]
+	var f := FileAccess.open(path, FileAccess.READ)
+	return [FileAccess.get_modified_time(path), f.get_length() if f else -1]

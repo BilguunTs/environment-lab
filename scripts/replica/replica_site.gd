@@ -72,8 +72,9 @@ const SPAWN_SOUTH_M := 15.0
 ## hulls (the ~170k shapes are the slow part of a build). FULL: everything, as the game.
 enum PreviewLevel { OFF, GROUND, GROUND_ROCKS, FULL }
 
-## Site folder (res:// path) holding site.json and build/.
-@export var site_dir := "res://data/sites/sumber"
+## Site folder (res:// path) holding site.json and build/. Empty in replica_base.tscn, so the base
+## builds nothing (and holds no second paint layer of a site's file); each site scene sets it.
+@export var site_dir := ""
 ## Optional player (CharacterBody3D) placed at the spawn point; grass follows it.
 @export var player: CharacterBody3D
 ## Optional camera snapped behind the player at spawn (FollowCamera).
@@ -82,7 +83,8 @@ enum PreviewLevel { OFF, GROUND, GROUND_ROCKS, FULL }
 @export var sun: DirectionalLight3D
 ## What the editor builds when the scene opens (and on "Rebuild preview"). The game always builds FULL.
 @export var editor_preview := PreviewLevel.GROUND_ROCKS
-## Grass in the editor preview (any level but OFF).
+## Grass in the editor preview (any level but OFF). Read by build(): press Rebuild preview after
+## changing it. Without it the grass painter refuses to paint (the paint would be invisible).
 @export var editor_grass := true
 ## Reloads build/ (after a Python rebuild) at editor_preview.
 @export_tool_button("Rebuild preview") var rebuild_preview_button: Callable = rebuild_preview
@@ -142,6 +144,9 @@ func build(level := PreviewLevel.FULL) -> void:
 	var t0 := Time.get_ticks_msec()
 	_clear()
 	if level == PreviewLevel.OFF:
+		return
+	if site_dir.strip_edges() == "":
+		push_error("ReplicaSite %s: site_dir is empty, so nothing is built. replica_base.tscn is only the base of the site scenes: open scenes/replica/<site>.tscn, or set Site Dir (e.g. res://data/sites/sumber)." % name)
 		return
 	var data := _load()
 	if data.is_empty():
@@ -228,7 +233,23 @@ func set_grass_paint_data(image: Image) -> bool:
 	return true
 
 
-## Writes edits/grass_paint.png; false when there is no valid layer or the write failed.
+## Writes `region` over the grass layer's samples in `rect` (GrassPaint.set_region: undo / redo of
+## one stroke) and queues the made tiles under it when that changed anything. False (and
+## reported) when there is no layer or GrassPaint refused it. The caller saves (save_grass_paint).
+func set_grass_paint_region(rect: Rect2i, region: Image) -> bool:
+	if grass_paint == null:
+		push_error("ReplicaSite: no grass paint layer (not built): the paint was not replaced")
+		return false
+	var same := grass_paint.valid and region != null and Rect2i(0, 0, grass_paint.n, grass_paint.n).encloses(rect) 			and rect.has_area() and grass_paint.image.get_region(rect).get_data() == region.get_data()
+	if not grass_paint.set_region(rect, region):
+		return false
+	if grass and not same:
+		grass.refresh(rect)
+	return true
+
+
+## Writes edits/grass_paint.png; false when there is no valid layer, the file changed on disk
+## since this site loaded it (reported; Rebuild preview reloads it), or the write failed.
 func save_grass_paint() -> bool:
 	return grass_paint != null and grass_paint.save()
 

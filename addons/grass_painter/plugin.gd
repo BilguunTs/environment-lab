@@ -187,17 +187,18 @@ func _end_stroke() -> void:
 	undo.commit_action(false)  # the stroke is already painted
 
 
-## A site stroke: save edits/grass_paint.png now; undo / redo swap the whole paint image and
-## save it again, so the file always matches what the editor shows.
-func _end_site_stroke(site: ReplicaSite, pair: Array[Image]) -> void:
+## A site stroke ([before, after, rect], GrassBrush.end): save edits/grass_paint.png now; undo /
+## redo write back the stroke's rect and save it again, so the file always matches what the
+## editor shows. (A save or swap refused because the file changed on disk reports itself.)
+func _end_site_stroke(site: ReplicaSite, pair: Array) -> void:
 	if not site.save_grass_paint():
 		push_error("Grass Painter: could not save %s" % site.grass_paint.path)
 	var undo := get_undo_redo()
 	# The site as context puts the action in its scene's history.
 	undo.create_action("Paint replica grass", UndoRedo.MERGE_DISABLE, site)
-	undo.add_do_method(site, "set_grass_paint_data", pair[1])
+	undo.add_do_method(site, "set_grass_paint_region", pair[2], pair[1])
 	undo.add_do_method(site, "save_grass_paint")
-	undo.add_undo_method(site, "set_grass_paint_data", pair[0])
+	undo.add_undo_method(site, "set_grass_paint_region", pair[2], pair[0])
 	undo.add_undo_method(site, "save_grass_paint")
 	undo.commit_action(false)  # the stroke is already painted
 
@@ -212,6 +213,10 @@ func _site_problem() -> String:
 		return "Grass: the site isn't built (see the Output panel)."
 	if not _site.grass_paint.valid:
 		return "Grass: grass_paint.png doesn't fit the core; fix or remove it (Output panel)."
+	if _site.grass == null:
+		return "Grass: Editor Grass is off, so the paint wouldn't show; tick it and Rebuild preview."
+	if _site.grass_paint.changed_on_disk():
+		return "Grass: grass_paint.png changed on disk (another open scene?); Rebuild preview to reload it."
 	return ""
 
 

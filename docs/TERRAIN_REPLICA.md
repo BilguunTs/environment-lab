@@ -104,8 +104,10 @@ The Godot ground is flat-coloured per class (`ReplicaTerrain.PALETTE`). Rocks an
    outputs for inspection.
 3. Optional: fix rocks with the correction tool, fix classes in `edits/classes_override.png`,
    then build again.
-4. Make a scene. Copy `scenes/replica/sumber.tscn` and set the root's `site_dir`, or inherit it
-   the way `scenes/replica/smoke.tscn` does. No code changes are needed.
+4. Make a scene. Copy `scenes/replica/sumber.tscn` and set the root's `site_dir`, or inherit
+   `scenes/replica/replica_base.tscn` the way `scenes/replica/smoke.tscn` does. No code changes
+   are needed. The base scene's `site_dir` is empty: on its own it builds nothing and the Output
+   panel says so, so it never holds a second copy of a site's grass paint.
 5. Validate with the top-down capture and `check` (below).
 
 ## Commands
@@ -218,9 +220,10 @@ with the scene.
 | `GROUND_ROCKS` (default) | + boulders, fill pieces, scatter and gers, without the ~170k fill collision shapes |
 | `FULL` | Everything, as the game builds it |
 
-**Editor Grass** shows the grass around the editor camera (at any level but `OFF`). After a
-Python `build`, or after changing the level, press **Rebuild preview** in the inspector. The game
-always builds `FULL`, whatever the setting.
+**Editor Grass** shows the grass around the editor camera (at any level but `OFF`). The level and
+Editor Grass are read when the preview is built: after changing either, or after a Python
+`build`, press **Rebuild preview** in the inspector. The game always builds `FULL` with grass,
+whatever the settings.
 
 **Props.** Put hand-placed scenes and meshes under the site's `Props` node. They are ordinary
 scene nodes: saved, and in the game exactly as placed. To set one on the ground, use
@@ -242,7 +245,8 @@ toolbar appears in the 3D viewport menu:
   height. Pixels whose two weights are both 0 count as unpainted.
 - Each dab rebuilds only the grass tiles it touched, a few each frame within a time budget,
   nearest the camera first. Undo and redo rebuild only the tiles under the stroke.
-  One stroke is one undo step (**Ctrl+Z** / **Ctrl+Y**).
+  One stroke is one undo step (**Ctrl+Z** / **Ctrl+Y**). The undo history keeps only the
+  stroke's rectangle of the paint (before and after), not the whole layer.
 
 The paint goes to `data/sites/<site>/edits/grass_paint.png`, which is written at the end of every
 stroke and again on every undo and redo. **Commit it**: it is hand work, like
@@ -258,7 +262,15 @@ rebuild keeps it, and unpainted areas follow the new `grass_density.png`.
 **Size check.** If the file isn't the core's size (a different grid), or it can't be read, it is
 never resized or shifted. The Output panel reports it, the game and the editor ignore it, and the
 toolbar shows a warning and refuses to paint until you fix or delete the file. The toolbar also
-says when the site can't be painted because Editor Preview is `OFF` or the site isn't built.
+says when the site can't be painted because Editor Preview is `OFF`, the site isn't built, or
+Editor Grass is off (the paint wouldn't show).
+
+**One copy of the file.** Every stroke, undo and redo writes the whole file. So that one open
+scene never silently overwrites another's strokes (two scenes of one site open in tabs), or a
+version of the file from a git checkout, the site remembers the file's modified time and size
+when it loads or saves it. If the file changed on disk since, painting, undo, redo and saving are
+refused, the Output panel says why, and the toolbar asks you to press **Rebuild preview**, which
+reloads the file. Undo steps from before the reload still apply to their rectangles.
 
 ## Validation results
 

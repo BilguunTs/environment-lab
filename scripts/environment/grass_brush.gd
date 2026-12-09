@@ -2,8 +2,8 @@ class_name GrassBrush
 extends RefCounted
 ## One brush stroke on a GrassField's mask or on a ReplicaSite's painted grass layer
 ## (GrassPaint): begin() snapshots the mask / paint image, dab() paints a disc and rebuilds only
-## the chunks (or queues only the replica tiles) it touched, end() hands back the
-## [before, after] pair for undo.
+## the chunks (or queues only the replica tiles) it touched, end() hands back what undo needs:
+## [before, after] masks, or on a site only the stroke's rect, [before, after, rect].
 ##
 ## Holds the testable logic of the grass painter (addons/grass_painter), which is glue only.
 
@@ -25,16 +25,19 @@ const RAY_LENGTH := 2000.0
 var _field: GrassField
 var _site: ReplicaSite
 var _before: Image
+var _rect := Rect2i()  # site strokes: union of the samples the dabs changed
 var _last_dab := Vector3.INF
 
 
 ## Starts a stroke on `on`, a GrassField (remembers its mask for undo) or a ReplicaSite
-## (remembers its grass_paint image). Anything else, or a site without a paint layer, opens no
-## stroke. (Not named `target`: that is the brush's paint target.)
+## (remembers its grass_paint image until end(), which keeps only the stroke's rect of it).
+## Anything else, or a site without a paint layer, opens no stroke. (Not named `target`: that is
+## the brush's paint target.)
 func begin(on: Object) -> void:
 	_field = null
 	_site = null
 	_before = null
+	_rect = Rect2i()
 	_last_dab = Vector3.INF
 	if on is GrassField:
 		_field = on
@@ -54,7 +57,9 @@ func dab(world_pos: Vector3) -> void:
 		return
 	_last_dab = world_pos
 	if _site != null:
-		_site.paint_grass(world_pos, radius, mode, target, strength, falloff, restore)
+		var changed := _site.paint_grass(world_pos, radius, mode, target, strength, falloff, restore)
+		if changed.has_area():
+			_rect = changed if not _rect.has_area() else _rect.merge(changed)
 		return
 	var rect := _field.paint(world_pos, radius, mode, target, strength, falloff)
 	if rect.has_area():  # an empty rect would mean "rebuild everything"
@@ -66,16 +71,22 @@ func is_painting() -> bool:
 	return _field != null or _site != null
 
 
-## Ends the stroke and returns [before, after] copies of the mask (GrassField) or of the paint
-## image (ReplicaSite); empty if no stroke was open or its target is gone.
-func end() -> Array[Image]:
-	var pair: Array[Image] = []
+## Ends the stroke. A GrassField: [before, after] copies of the mask. A ReplicaSite:
+## [before, after, rect], the paint image's samples in `rect` (x = j, y = i, the union of what
+## the dabs changed) before and after the stroke, for ReplicaSite.set_grass_paint_region; a few
+## KB for a stroke instead of two 16 MB copies of a 2001 x 2001 layer. Empty if no stroke was
+## open, its target is gone or (site) nothing changed.
+func end() -> Array:
+	var pair: Array = []
 	if _target_ok() and _before != null:
-		var now: Image = _site.grass_paint.image if _site != null else _field.mask
-		pair = [_before, now.duplicate()]
+		if _site == null:
+			pair = [_before, _field.mask.duplicate()]
+		elif _rect.has_area():
+			pair = [_before.get_region(_rect), _site.grass_paint.image.get_region(_rect), _rect]
 	_field = null
 	_site = null
 	_before = null
+	_rect = Rect2i()
 	_last_dab = Vector3.INF
 	return pair
 

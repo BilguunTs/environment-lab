@@ -9,8 +9,16 @@ var _has_build := false
 
 
 ## The build outputs are gitignored: a fresh clone has none and these tests skip.
-func before_each(_site) -> void:
+## The paint tests must not depend on the user's edits/grass_paint.png (erased grass at the spawn
+## would fail them): the in-memory layer starts blank. Nothing here saves, so the file is
+## untouched, and after_each's build() reloads it.
+func before_each(site) -> void:
 	_has_build = FileAccess.file_exists(ProjectSettings.globalize_path(SITE).path_join("build/manifest.json"))
+	if _has_build and site.grass_paint != null:
+		var n: int = site.grass_paint.n
+		site.grass_paint.valid = true  # also over a refused (wrong-size) user file
+		site.set_grass_paint_data(Image.create(n, n, false, Image.FORMAT_RGBA8))
+		_drain(site)
 
 
 ## Later tests (and files) see the full site again.
@@ -110,7 +118,8 @@ func test_paint_refreshes_touched_tiles_only(site) -> void:
 	check(tile != null, "the painted sample's tile is made")
 	if tile:
 		check_eq(tile.mask.get_pixel(s.x % ReplicaGrass.TILE_M, s.y % ReplicaGrass.TILE_M).r8, 0, "erased sample has density 0")
-	site.set_grass_paint_data(Image.create(site.grass_paint.n, site.grass_paint.n, false, Image.FORMAT_RGBA8))  # no paint left on disk or in memory
+	# Back to blank in memory (nothing was saved; after_each reloads the file from disk).
+	site.set_grass_paint_data(Image.create(site.grass_paint.n, site.grass_paint.n, false, Image.FORMAT_RGBA8))
 	_drain(site)
 
 
@@ -123,13 +132,22 @@ func test_site_stroke_returns_undo_pair(site) -> void:
 	b.begin(site)
 	b.dab(site.spawn_point())
 	var pair := b.end()
-	check_eq(pair.size(), 2, "before/after")
-	if pair.size() != 2:
+	check_eq(pair.size(), 3, "before / after regions and their rect")
+	if pair.size() != 3:
 		_drain(site)
 		return
+	var n: int = site.grass_paint.n
+	var rect: Rect2i = pair[2]
+	# Only the stroke's rect is kept for undo, not two copies of the whole n x n layer.
+	check(rect.has_area() and rect.size.x < n and rect.size.y < n, "rect is the stroke's, not the core (%s)" % rect)
+	check_eq(pair[0].get_size(), rect.size, "before is the rect's size")
+	check_eq(pair[1].get_size(), rect.size, "after is the rect's size")
 	check(pair[0].get_data() != pair[1].get_data(), "stroke changed the paint")
-	site.set_grass_paint_data(pair[0])
-	check_eq(site.grass_paint.image.get_data(), pair[0].get_data(), "undo restores the image")
+	check_eq(site.grass_paint.image.get_region(rect).get_data(), pair[1].get_data(), "after = the painted rect")
+	check(site.set_grass_paint_region(rect, pair[0]), "undo applied")
+	check_eq(site.grass_paint.image.get_data().count(0), n * n * 4, "undo restores the (blank) image")
+	check(site.set_grass_paint_region(rect, pair[1]), "redo applied")
+	check_eq(site.grass_paint.image.get_region(rect).get_data(), pair[1].get_data(), "redo repaints the rect")
 	_drain(site)
 
 
@@ -145,10 +163,11 @@ func test_site_undo_pair_restores_tiles(site) -> void:
 	b.begin(site)
 	b.dab(p)
 	var pair := b.end()
-	check_eq(pair.size(), 2, "before/after")
-	if pair.size() != 2:
+	check_eq(pair.size(), 3, "before / after regions and their rect")
+	if pair.size() != 3:
 		_drain(site)
 		return
+	check_eq(pair[0].get_size(), (pair[2] as Rect2i).size, "undo image is the rect's size")
 	var s := _sample(site, p)
 	var key := Vector2i(s.x / ReplicaGrass.TILE_M, s.y / ReplicaGrass.TILE_M)
 	var tile_name := "Grass_%d_%d" % [key.x, key.y]
@@ -165,7 +184,7 @@ func test_site_undo_pair_restores_tiles(site) -> void:
 	site.grass.fill_now()
 	await frames(1)  # dropped tiles are queue_free'd
 	check(site.grass.get_node_or_null(tile_name) == null, "spawn tile dropped while away")
-	site.set_grass_paint_data(pair[0])
+	check(site.set_grass_paint_region(pair[2], pair[0]), "undo applied")
 	away.global_position = p
 	site.grass.fill_now()
 	var tile: GrassField = site.grass.get_node_or_null(tile_name)
@@ -200,10 +219,10 @@ func test_undo_of_small_stroke_dirties_only_its_tiles(site) -> void:
 	var pair := b.end()
 	_drain(site)
 	check(site.grass.tile_count() > 20, "many tiles made (so 'all of them' would be visible)")
-	check(site.set_grass_paint_data(pair[0]), "undo applied")
+	check(site.set_grass_paint_region(pair[2], pair[0]), "undo applied")
 	var dirty: int = site.grass.dirty_count()
 	check(dirty > 0 and dirty <= 4, "undo dirties only the stroke's tiles (got %d)" % dirty)
-	check(site.set_grass_paint_data(pair[0]), "same image again")
+	check(site.set_grass_paint_region(pair[2], pair[0]), "same image again")
 	check_eq(site.grass.dirty_count(), dirty, "an unchanged image dirties nothing more")
 	_drain(site)
 
